@@ -1,19 +1,30 @@
-﻿import os
-import glob
+﻿"""WebGIS Server (FastAPI + TiTiler + SQLite R-Tree) phục vụ ảnh COG và kết quả YOLO."""
 
-base_dir = os.path.dirname(os.path.abspath(__file__))
-venv_proj = os.path.join(base_dir, "venv", "Lib", "site-packages", "rasterio", "proj_data")
-os.environ["PROJ_LIB"] = venv_proj
-os.environ["PROJ_DATA"] = venv_proj
+from __future__ import annotations
+
+import sqlite3
+from collections import Counter
+from typing import Optional
+
+from config import (
+    BASE_DIR,
+    DB_PATH,
+    DEFAULT_CRS,
+    WGS84_CRS,
+    configure_proj_env,
+    find_latest_cog_tif,
+)
+
+configure_proj_env()
 
 import rasterio
-from rasterio.crs import CRS
-from rasterio.warp import transform_bounds
-from fastapi import FastAPI
+from fastapi import FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from titiler.core.factory import TilerFactory
+from rasterio.crs import CRS
+from rasterio.warp import transform_bounds
 from titiler.core.errors import DEFAULT_STATUS_CODES, add_exception_handlers
+from titiler.core.factory import TilerFactory
 
 app = FastAPI(title="WebODM + YOLO Auto Server")
 
@@ -24,34 +35,111 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+def _get_current_tif_metadata() -> dict:
+    """Đọc đường dẫn và khung tọa độ GPS (EPSG:4326) của file COG/TIFF mới nhất."""
+    tif_path = find_latest_cog_tif()
+    if not tif_path or not tif_path.exists():
+        return {"error": "Không tìm thấy file .tif nào trong data/processed/ hoặc thư mục gốc!"}
+
+    with rasterio.open(tif_path) as src:
+        src_crs = src.crs if (src.crs and src.crs.to_epsg()) else CRS.from_string(DEFAULT_CRS)
+        min_lon, min_lat, max_lon, max_lat = transform_bounds(src_crs, WGS84_CRS, *src.bounds)
+
+    normalized_path = str(tif_path).replace("\\", "/")
+    return {
+        "tif_name": tif_path.name,
+        "cog_path": normalized_path,
+        "full_path": normalized_path,
+        "bounds": [min_lon, min_lat, max_lon, max_lat],
+    }
+
+
+@app.get("/api/map-info")
+def map_info():
+    """Trả về thông tin ảnh COG và khung tọa độ bản đồ."""
+    return _get_current_tif_metadata()
+
+
 @app.get("/api/current-tif")
 def current_tif():
-    tif_files = glob.glob(os.path.join(base_dir, "*.tif"))
-    if not tif_files:
-        return {"error": "Không tìm thấy file .tif nào trong thư mục!"}
+    """Endpoint tương thích ngược cho frontend cũ."""
+    return _get_current_tif_metadata()
 
-    latest_tif = max(tif_files, key=os.path.getmtime)
 
-    # Ép chuẩn EPSG:3857 nếu file đang dính nhãn Unknown engineering datum
+@app.get("/api/detections")
+def get_detections(
+    min_lon: Optional[float] = Query(None),
+    min_lat: Optional[float] = Query(None),
+    max_lon: Optional[float] = Query(None),
+    max_lat: Optional[float] = Query(None),
+):
+    """Truy vấn đối tượng YOLO từ SQLite R-Tree theo khung nhìn bản đồ (GeoJSON FeatureCollection)."""
+    if not DB_PATH.exists():
+        return {"type": "FeatureCollection", "features": [], "summary": {}}
+
+    conn = sqlite3.connect(str(DB_PATH))
+    conn.row_factory = sqlite3.Row
+    cur = conn.cursor()
+
     try:
-        with rasterio.open(latest_tif, "r+") as dst:
-            if dst.crs is None or dst.crs.to_epsg() is None:
-                dst.crs = CRS.from_epsg(3857)
-    except Exception as e:
-        print("Cảnh báo ghi CRS:", e)
+        if None not in (min_lon, min_lat, max_lon, max_lat):
+            cur.execute(
+                """
+                SELECT d.id, d.class_name, d.confidence, d.min_lon, d.min_lat, d.max_lon, d.max_lat
+                FROM detections d
+                JOIN detections_idx idx ON d.id = idx.id
+                WHERE idx.max_lon >= ? AND idx.min_lon <= ?
+                  AND idx.max_lat >= ? AND idx.min_lat <= ?
+                """,
+                (min_lon, max_lon, min_lat, max_lat),
+            )
+        else:
+            cur.execute(
+                "SELECT id, class_name, confidence, min_lon, min_lat, max_lon, max_lat FROM detections"
+            )
+        rows = cur.fetchall()
+    except sqlite3.Error:
+        rows = []
+    finally:
+        conn.close()
 
-    # Đọc khung tọa độ và đổi thẳng sang GPS (EPSG:4326)
-    with rasterio.open(latest_tif) as src:
-        src_crs = src.crs if (src.crs and src.crs.to_epsg()) else CRS.from_epsg(3857)
-        min_lon, min_lat, max_lon, max_lat = transform_bounds(src_crs, "EPSG:4326", *src.bounds)
+    features = []
+    summary: Counter = Counter()
+    for row in rows:
+        summary[row["class_name"]] += 1
+        features.append(
+            {
+                "type": "Feature",
+                "properties": {
+                    "id": row["id"],
+                    "class": row["class_name"],
+                    "confidence": row["confidence"],
+                },
+                "geometry": {
+                    "type": "Polygon",
+                    "coordinates": [
+                        [
+                            [row["min_lon"], row["max_lat"]],
+                            [row["max_lon"], row["max_lat"]],
+                            [row["max_lon"], row["min_lat"]],
+                            [row["min_lon"], row["min_lat"]],
+                            [row["min_lon"], row["max_lat"]],
+                        ]
+                    ],
+                },
+            }
+        )
 
     return {
-        "full_path": latest_tif.replace("\\", "/"),
-        "bounds": [min_lon, min_lat, max_lon, max_lat]
+        "type": "FeatureCollection",
+        "features": features,
+        "summary": dict(summary),
     }
+
 
 cog = TilerFactory()
 app.include_router(cog.router, prefix="/cog", tags=["Cloud Optimized GeoTIFF"])
 add_exception_handlers(app, DEFAULT_STATUS_CODES)
 
-app.mount("/", StaticFiles(directory=base_dir, html=True), name="static")
+app.mount("/", StaticFiles(directory=str(BASE_DIR), html=True), name="static")

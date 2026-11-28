@@ -1,51 +1,79 @@
-import os
-import glob
+"""Chuẩn hóa ảnh GeoTIFF từ data/raw/ sang Cloud Optimized GeoTIFF (COG) trong data/processed/."""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+
+from config import DEFAULT_CRS, PROCESSED_DIR, RAW_DIR, configure_proj_env, ensure_directories
+
+configure_proj_env()
+
 import rasterio
 from rasterio.crs import CRS
 from rasterio.enums import Resampling
 from rasterio.shutil import copy as rio_copy
 
-RAW_DIR = os.path.join("data", "raw")
-PROCESSED_DIR = os.path.join("data", "processed")
-os.makedirs(PROCESSED_DIR, exist_ok=True)
 
-def process_to_cog(raw_path):
-    filename = os.path.basename(raw_path)
-    temp_path = os.path.join(PROCESSED_DIR, f"temp_{filename}")
-    cog_path = os.path.join(PROCESSED_DIR, f"cog_{filename}")
+def process_to_cog(raw_path: Path, force: bool = False) -> Path:
+    """Chuyển đổi một file GeoTIFF sang chuẩn COG có overviews [2, 4, 8, 16]."""
+    cog_path = PROCESSED_DIR / f"cog_{raw_path.name}"
+    if not force and cog_path.exists() and cog_path.stat().st_mtime >= raw_path.stat().st_mtime:
+        print(f"[SKIP] Đã có bản COG mới nhất: {cog_path.name}")
+        return cog_path
 
-    with rasterio.open(raw_path) as src:
-        profile = src.profile.copy()
-        # Chuẩn hóa hệ tọa độ EPSG:3857 nếu file gốc bị thiếu mã EPSG
-        if src.crs is None or src.crs.to_epsg() is None:
-            profile["crs"] = CRS.from_epsg(3857)
+    temp_path = PROCESSED_DIR / f"temp_{raw_path.name}"
+    try:
+        with rasterio.open(raw_path) as src:
+            profile = src.profile.copy()
+            if src.crs is None or src.crs.to_epsg() is None:
+                profile["crs"] = CRS.from_string(DEFAULT_CRS)
 
-        profile.update(
+            profile.update(
+                driver="GTiff",
+                tiled=True,
+                blockxsize=512,
+                blockysize=512,
+                compress="DEFLATE",
+                predictor=2,
+            )
+
+            with rasterio.open(temp_path, "w", **profile) as dst:
+                for i in range(1, src.count + 1):
+                    dst.write(src.read(i), i)
+
+                dst.build_overviews([2, 4, 8, 16], Resampling.average)
+                dst.update_tags(ns="rio_overview", resampling="average")
+
+        rio_copy(
+            temp_path,
+            cog_path,
+            copy_src_overviews=True,
             driver="GTiff",
             tiled=True,
-            blockxsize=512,
-            blockysize=512,
             compress="DEFLATE",
-            predictor=2
         )
+        print(f"[INGEST OK] Đã xuất chuẩn COG: {cog_path.name}")
+        return cog_path
+    finally:
+        if temp_path.exists():
+            temp_path.unlink()
 
-        with rasterio.open(temp_path, "w", **profile) as dst:
-            for i in range(1, src.count + 1):
-                dst.write(src.read(i), i)
 
-            # Xây dựng Overviews (tỷ lệ thu nhỏ 2x, 4x, 8x, 16x) giúp TiTiler tải cực nhanh
-            overviews = [2, 4, 8, 16]
-            dst.build_overviews(overviews, Resampling.average)
-            dst.update_tags(ns="rio_overview", resampling="average")
+def run_ingest(force: bool = False) -> None:
+    """Quét và chuẩn hóa toàn bộ file .tif trong data/raw/."""
+    ensure_directories()
+    raw_files = sorted(RAW_DIR.glob("*.tif"))
+    if not raw_files:
+        print(f"Không có file .tif nào trong {RAW_DIR}")
+        return
 
-    # Đóng gói thành chuẩn COG thực thụ (đưa metadata và overviews lên đầu file)
-    rio_copy(temp_path, cog_path, copy_src_overviews=True, driver="GTiff", tiled=True, compress="DEFLATE")
-    os.remove(temp_path)
-    print(f"[INGEST OK] Đã xuất chuẩn COG: {cog_path}")
+    for raw_file in raw_files:
+        process_to_cog(raw_file, force=force)
+
 
 if __name__ == "__main__":
-    raw_files = glob.glob(os.path.join(RAW_DIR, "*.tif"))
-    if not raw_files:
-        print("Không có file .tif nào trong data/raw/")
-    for f in raw_files:
-        process_to_cog(f)
+    parser = argparse.ArgumentParser(description="Chuẩn hóa GeoTIFF sang COG.")
+    parser.add_argument("--force", action="store_true", help="Tạo lại COG kể cả khi đã tồn tại.")
+    args = parser.parse_args()
+    run_ingest(force=args.force)

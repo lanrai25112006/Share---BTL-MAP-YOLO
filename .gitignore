@@ -1,6 +1,9 @@
 ﻿venv/
+.venv/
 __pycache__/
-*.pyc
+*.py[cod]
 *.tif
 *.pt
 data/detections.db
+.DS_Store
+Thumbs.db

@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="vi">
 <head>
     <meta charset="utf-8" />
@@ -6,13 +6,41 @@
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
     <style>
-        body { margin: 0; padding: 0; }
+        body { margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
         #map { height: 100vh; width: 100vw; }
+        .stats-panel {
+            position: fixed;
+            bottom: 20px;
+            left: 16px;
+            z-index: 1000;
+            background: rgba(17, 24, 39, 0.88);
+            color: #f9fafb;
+            padding: 10px 14px;
+            border-radius: 8px;
+            font-size: 13px;
+            line-height: 1.5;
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
+            min-width: 190px;
+        }
+        .stats-title { font-weight: 600; margin-bottom: 4px; color: #93c5fd; }
     </style>
 </head>
 <body>
     <div id="map"></div>
+    <div class="stats-panel" id="stats">Đang tải dữ liệu...</div>
+
     <script>
+        const CLASS_COLORS = {
+            car: '#ef4444',
+            van: '#f97316',
+            truck: '#eab308',
+            bus: '#a855f7',
+            motor: '#06b6d4',
+            bicycle: '#10b981',
+            pedestrian: '#3b82f6',
+            people: '#3b82f6'
+        };
+
         const map = L.map('map').setView([16.0, 106.0], 6);
 
         const baseMap = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
@@ -22,48 +50,93 @@
         }).addTo(map);
 
         const yoloLayer = L.geoJSON(null, {
-            style: { color: '#ff2222', weight: 2, fillColor: '#ff2222', fillOpacity: 0.25 },
-            onEachFeature: (f, l) => l.bindPopup(`<b>Đối tượng:</b> ${f.properties.class}<br><b>Độ tin cậy:</b> ${(f.properties.confidence * 100).toFixed(1)}%`)
+            style: (feature) => {
+                const color = CLASS_COLORS[feature.properties.class] || '#ef4444';
+                return { color, weight: 2, fillColor: color, fillOpacity: 0.22 };
+            },
+            onEachFeature: (f, l) => {
+                l.bindPopup(
+                    `<b>Đối tượng:</b> ${f.properties.class}<br>` +
+                    `<b>Độ tin cậy:</b> ${(f.properties.confidence * 100).toFixed(1)}%`
+                );
+            }
         }).addTo(map);
 
-        // Hàm tải đối tượng YOLO động theo vùng nhìn hiện tại của bản đồ
-        function loadVisibleDetections() {
+        function renderStats(tifName, summary, total) {
+            const entries = Object.entries(summary || {})
+                .sort((a, b) => b[1] - a[1])
+                .map(([k, v]) => `<div>• ${k}: <b>${v}</b></div>`)
+                .join('');
+            document.getElementById('stats').innerHTML =
+                `<div class="stats-title">${tifName}</div>` +
+                `<div>Trong khung nhìn: <b>${total}</b> đối tượng</div>` +
+                (entries || '<div>Chưa có dữ liệu nhận diện</div>');
+        }
+
+        let currentTifName = '';
+
+        async function loadVisibleDetections() {
             const b = map.getBounds();
             const url = `/api/detections?min_lon=${b.getWest()}&min_lat=${b.getSouth()}&max_lon=${b.getEast()}&max_lat=${b.getNorth()}`;
-            fetch(url)
-                .then(res => res.json())
-                .then(data => {
-                    yoloLayer.clearLayers();
-                    yoloLayer.addData(data);
-                });
+            try {
+                const res = await fetch(url);
+                let data = await res.json();
+
+                if ((!data.features || data.features.length === 0) && !yoloLayer._geojsonFallbackLoaded) {
+                    const fallback = await fetch('/detections.geojson');
+                    if (fallback.ok) {
+                        const geo = await fallback.json();
+                        if (geo.features && geo.features.length > 0) {
+                            data = geo;
+                            yoloLayer._geojsonFallbackLoaded = true;
+                        }
+                    }
+                }
+
+                yoloLayer.clearLayers();
+                yoloLayer.addData(data);
+
+                const summary = data.summary || data.features.reduce((acc, f) => {
+                    const cls = f.properties.class;
+                    acc[cls] = (acc[cls] || 0) + 1;
+                    return acc;
+                }, {});
+                renderStats(currentTifName, summary, data.features.length);
+            } catch (err) {
+                console.error('Lỗi tải detections:', err);
+            }
         }
 
         fetch('/api/map-info')
             .then(res => res.json())
             .then(info => {
                 if (info.error) {
+                    document.getElementById('stats').textContent = info.error;
                     alert(info.error);
                     return;
                 }
 
+                currentTifName = info.tif_name;
                 const [minLon, minLat, maxLon, maxLat] = info.bounds;
-                map.fitBounds([[minLat, minLon], [maxLat, maxLon]]);
+                const imageBounds = [[minLat, minLon], [maxLat, maxLon]];
+                map.fitBounds(imageBounds);
 
                 const orthoLayer = L.tileLayer(`/cog/tiles/WebMercatorQuad/{z}/{x}/{y}.png?url=${encodeURIComponent(info.cog_path)}`, {
                     minZoom: 10,
                     maxZoom: 22,
+                    bounds: imageBounds,
                     attribution: 'WebODM COG'
                 }).addTo(map);
 
                 L.control.layers(
                     { "Bản đồ vệ tinh (Esri)": baseMap },
-                    { "Ảnh trực giao (COG)": orthoLayer, "Nhận diện YOLO (R-Tree DB)": yoloLayer }
+                    { "Ảnh trực giao (COG)": orthoLayer, "Nhận diện YOLO": yoloLayer }
                 ).addTo(map);
 
-                // Tải dữ liệu lần đầu và mỗi khi người dùng di chuyển bản đồ
                 loadVisibleDetections();
                 map.on('moveend', loadVisibleDetections);
-            });
+            })
+            .catch(err => alert("Lỗi kết nối server: " + err));
     </script>
 </body>
 </html>
