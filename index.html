@@ -1,0 +1,62 @@
+﻿<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="utf-8" />
+    <title>Bản đồ trực giao WebODM</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <style>
+        body { margin: 0; padding: 0; }
+        #map { height: 100vh; width: 100vw; }
+    </style>
+</head>
+<body>
+    <div id="map"></div>
+    <script>
+        const map = L.map('map').setView([16.0, 106.0], 6);
+
+        const baseMap = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+            maxZoom: 22,
+            maxNativeZoom: 19,
+            attribution: 'Tiles © Esri'
+        }).addTo(map);
+
+        fetch('/api/current-tif')
+            .then(res => res.json())
+            .then(info => {
+                if (info.error) {
+                    alert(info.error);
+                    return;
+                }
+
+                // 1. Bay thẳng tới tọa độ bức ảnh ngay lập tức
+                const [minLon, minLat, maxLon, maxLat] = info.bounds;
+                map.fitBounds([[minLat, minLon], [maxLat, maxLon]]);
+
+                // 2. Nạp lớp ảnh trực giao từ TiTiler bằng đường dẫn tuyệt đối
+                const TIF_PATH = encodeURIComponent(info.full_path);
+                const orthoLayer = L.tileLayer(`/cog/tiles/WebMercatorQuad/{z}/{x}/{y}.png?url=${TIF_PATH}`, {
+                    minZoom: 10,
+                    maxZoom: 22,
+                    attribution: 'WebODM Orthophoto'
+                }).addTo(map);
+
+                const overlays = { "Ảnh trực giao (WebODM)": orthoLayer };
+
+                fetch('detections.geojson')
+                    .then(r => r.ok ? r.json() : null)
+                    .then(geoData => {
+                        if (geoData && geoData.features && geoData.features.length > 0) {
+                            const yoloLayer = L.geoJSON(geoData, {
+                                style: { color: '#ff2222', weight: 2, fillColor: '#ff2222', fillOpacity: 0.25 },
+                                onEachFeature: (f, l) => l.bindPopup(`<b>Đối tượng:</b> ${f.properties.class}<br><b>Độ tin cậy:</b> ${(f.properties.confidence * 100).toFixed(1)}%`)
+                            }).addTo(map);
+                            overlays["Nhận diện YOLO"] = yoloLayer;
+                        }
+                        L.control.layers({ "Bản đồ vệ tinh (Esri)": baseMap }, overlays).addTo(map);
+                    });
+            })
+            .catch(err => alert("Lỗi kết nối server: " + err));
+    </script>
+</body>
+</html>

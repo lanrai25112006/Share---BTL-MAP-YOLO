@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="utf-8" />
+    <title>Hệ thống WebGIS Viễn thám & YOLO</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <style>
+        body { margin: 0; padding: 0; }
+        #map { height: 100vh; width: 100vw; }
+    </style>
+</head>
+<body>
+    <div id="map"></div>
+    <script>
+        const map = L.map('map').setView([16.0, 106.0], 6);
+
+        const baseMap = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+            maxZoom: 22,
+            maxNativeZoom: 19,
+            attribution: 'Tiles © Esri'
+        }).addTo(map);
+
+        const yoloLayer = L.geoJSON(null, {
+            style: { color: '#ff2222', weight: 2, fillColor: '#ff2222', fillOpacity: 0.25 },
+            onEachFeature: (f, l) => l.bindPopup(`<b>Đối tượng:</b> ${f.properties.class}<br><b>Độ tin cậy:</b> ${(f.properties.confidence * 100).toFixed(1)}%`)
+        }).addTo(map);
+
+        // Hàm tải đối tượng YOLO động theo vùng nhìn hiện tại của bản đồ
+        function loadVisibleDetections() {
+            const b = map.getBounds();
+            const url = `/api/detections?min_lon=${b.getWest()}&min_lat=${b.getSouth()}&max_lon=${b.getEast()}&max_lat=${b.getNorth()}`;
+            fetch(url)
+                .then(res => res.json())
+                .then(data => {
+                    yoloLayer.clearLayers();
+                    yoloLayer.addData(data);
+                });
+        }
+
+        fetch('/api/map-info')
+            .then(res => res.json())
+            .then(info => {
+                if (info.error) {
+                    alert(info.error);
+                    return;
+                }
+
+                const [minLon, minLat, maxLon, maxLat] = info.bounds;
+                map.fitBounds([[minLat, minLon], [maxLat, maxLon]]);
+
+                const orthoLayer = L.tileLayer(`/cog/tiles/WebMercatorQuad/{z}/{x}/{y}.png?url=${encodeURIComponent(info.cog_path)}`, {
+                    minZoom: 10,
+                    maxZoom: 22,
+                    attribution: 'WebODM COG'
+                }).addTo(map);
+
+                L.control.layers(
+                    { "Bản đồ vệ tinh (Esri)": baseMap },
+                    { "Ảnh trực giao (COG)": orthoLayer, "Nhận diện YOLO (R-Tree DB)": yoloLayer }
+                ).addTo(map);
+
+                // Tải dữ liệu lần đầu và mỗi khi người dùng di chuyển bản đồ
+                loadVisibleDetections();
+                map.on('moveend', loadVisibleDetections);
+            });
+    </script>
+</body>
+</html>

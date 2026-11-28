@@ -1,0 +1,33 @@
+# 1. Tạo môi trường ảo độc lập tên là "venv"
+python -m venv venv
+
+# 2. Cấp quyền chạy script tạm thời cho phiên PowerShell hiện tại và kích hoạt venv
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+.\venv\Scripts\Activate.ps1
+
+# 3. Cài đặt toàn bộ thư viện cho cả TiTiler (Web Map) và YOLO (Nhận diện)
+# (Đã tăng timeout lên 1000s để tránh lỗi đứt mạng giữa chừng)
+python -m pip install --upgrade pip
+pip install --default-timeout=1000 --retries 10 titiler.core uvicorn fastapi rasterio pyproj ultralytics numpy
+
+
+Lưu ý: Mỗi lần tắt PowerShell và mở lại để làm việc với dự án này, bạn chỉ cần chạy lại 2 dòng sau để vào lại môi trường độc lập:
+
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+.\venv\Scripts\Activate.ps1
+
+
+python -m uvicorn server:app --host 127.0.0.1 --port 8000
+
+
+chay tab powershell tai thu muc khong co venv ....Baitaplon
+
+python -m http.server 8080
+
+
+Quy trình vận hành chuẩn từ nay về sau:
+Khi có ảnh mới từ WebODM: Thả file .tif vào thư mục data/raw/.
+
+Khi có file trọng số YOLO (best.pt): Thả vào thư mục models/, mở PowerShell chạy venv\Scripts\python.exe detect.py một lần duy nhất để nạp tọa độ đối tượng vào data/detections.db.
+
+Mở bản đồ: Nhấp đúp start.bat — hệ thống tự chuẩn hóa COG (nếu có ảnh mới), bật server và truy vấn không gian mượt mà. (Nếu sau này cần đưa lên server Linux thực tế, toàn bộ thư mục này có thể đóng gói thẳng vào một Dockerfile nền python:3.11-slim mà không cần sửa bất kỳ dòng code Python nào).

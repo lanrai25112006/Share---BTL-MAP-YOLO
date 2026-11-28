@@ -1,0 +1,40 @@
+﻿<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="utf-8" />
+    <title>Bản đồ WebODM</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <style>
+        body { margin: 0; padding: 0; }
+        #map { height: 100vh; width: 100vw; }
+    </style>
+</head>
+<body>
+    <div id="map"></div>
+    <script>
+        const tifUrl = encodeURIComponent("G:/Nam 3/Xu ly anh/Bai tap lon/ortho_cog_3857.tif");
+        const map = L.map('map').setView([16.0, 106.0], 6);
+
+        // 1. Bản đồ nền vệ tinh (thay thế OpenStreetMap)
+        L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+            maxZoom: 22,
+            attribution: 'Tiles © Esri'
+        }).addTo(map);
+
+        // 2. Lớp ảnh trực giao WebODM lấy từ TiTiler (port 8000)
+        L.tileLayer('http://127.0.0.1:8000/cog/tiles/WebMercatorQuad/{z}/{x}/{y}.png?url=' + tifUrl, {
+            maxZoom: 22
+        }).addTo(map);
+
+        // 3. Tự động phóng to (zoom) tới đúng vị trí bức ảnh của bạn
+        fetch('http://127.0.0.1:8000/cog/bounds?url=' + tifUrl)
+            .then(res => res.json())
+            .then(data => {
+                const b = data.bounds; // [minLon, minLat, maxLon, maxLat]
+                map.fitBounds([[b[1], b[0]], [b[3], b[2]]]);
+            })
+            .catch(err => alert("Không đọc được file TIFF. Hãy kiểm tra lại tên file hoặc TiTiler server!"));
+    </script>
+</body>
+</html>
