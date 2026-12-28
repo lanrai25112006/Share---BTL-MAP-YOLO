@@ -8,10 +8,8 @@
     <style>
         body { margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
         #map { height: 100vh; width: 100vw; }
-        .stats-panel {
+        .stats-panel, .index-panel {
             position: fixed;
-            bottom: 20px;
-            left: 16px;
             z-index: 1000;
             background: rgba(17, 24, 39, 0.88);
             color: #f9fafb;
@@ -20,13 +18,37 @@
             font-size: 13px;
             line-height: 1.5;
             box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
-            min-width: 190px;
         }
+        .stats-panel { bottom: 20px; left: 16px; min-width: 190px; }
         .stats-title { font-weight: 600; margin-bottom: 4px; color: #93c5fd; }
+
+        .index-panel { top: 90px; left: 10px; width: 230px; }
+        .index-panel label { display: block; margin-top: 8px; color: #d1d5db; }
+        .index-panel select, .index-panel input[type=range] { width: 100%; margin-top: 2px; }
+        .index-panel select { padding: 4px; border-radius: 4px; }
+        .index-desc { margin-top: 6px; font-size: 12px; color: #9ca3af; }
+        .legend { margin-top: 10px; display: none; }
+        .legend-bar { height: 10px; border-radius: 3px; }
+        .legend-scale { display: flex; justify-content: space-between; font-size: 11px; color: #d1d5db; margin-top: 2px; }
     </style>
 </head>
 <body>
     <div id="map"></div>
+
+    <div class="index-panel" id="indexPanel">
+        <div class="stats-title">Chỉ số thực vật (RGB)</div>
+        <select id="indexSelect"></select>
+        <label>Độ mờ: <span id="opacityVal">80</span>%
+            <input type="range" id="opacityRange" min="10" max="100" value="80" />
+        </label>
+        <div class="index-desc" id="indexDesc"></div>
+        <div class="legend" id="legend">
+            <div class="legend-bar" id="legendBar"></div>
+            <div class="legend-scale"><span id="legendMin"></span><span>Cây xanh khỏe →</span><span id="legendMax"></span></div>
+        </div>
+        <div class="index-desc" id="vegSummary"></div>
+    </div>
+
     <div class="stats-panel" id="stats">Đang tải dữ liệu...</div>
 
     <script>
@@ -40,6 +62,26 @@
             pedestrian: '#3b82f6',
             people: '#3b82f6'
         };
+
+        // Ảnh có 4 băng: b1=R, b2=G, b3=B, b4=Alpha (không có NIR nên không tính được NDVI).
+        // Nhân với 1.0 để ép sang số thực, tránh tràn số uint8.
+        const VEG_INDICES = {
+            none: { label: 'Tắt', desc: 'Không hiển thị chỉ số.' },
+            vari: {
+                label: 'VARI',
+                expression: '(b2*1.0-b1)/(b2*1.0+b1-b3+0.0001)',
+                rescale: [-0.2, 0.6],
+                desc: 'Visible Atmospherically Resistant Index. Nhạy với cây xanh, ít bị ảnh hưởng bởi ánh sáng.'
+            },
+            exg: {
+                label: 'ExG',
+                expression: '(2.0*b2-b1-b3)/(b1*1.0+b2+b3+0.0001)',
+                rescale: [-0.1, 0.5],
+                desc: 'Excess Green. Làm nổi bật vùng có nhiều màu xanh lá.'
+            }
+        };
+        const COLORMAP = 'rdylgn';
+        const COLORMAP_CSS = 'linear-gradient(to right, #a50026, #f46d43, #fee08b, #a6d96a, #1a9850)';
 
         const map = L.map('map').setView([16.0, 106.0], 6);
 
@@ -74,6 +116,8 @@
         }
 
         let currentTifName = '';
+        let currentCogPath = '';
+        let vegLayer = null;
 
         async function loadVisibleDetections() {
             const b = map.getBounds();
@@ -107,6 +151,112 @@
             }
         }
 
+        // ---- Chỉ số thực vật ----
+        function buildVegUrl(key) {
+            const idx = VEG_INDICES[key];
+            return `/api/veg-tiles/{z}/{x}/{y}.png` +
+                `?url=${encodeURIComponent(currentCogPath)}` +
+                `&index=${key}` +
+                `&vmin=${idx.rescale[0]}&vmax=${idx.rescale[1]}`;
+        }
+
+        function updateLegend(key) {
+            const idx = VEG_INDICES[key];
+            const legend = document.getElementById('legend');
+            document.getElementById('indexDesc').textContent = idx.desc;
+            if (!idx.expression) {
+                legend.style.display = 'none';
+                return;
+            }
+            document.getElementById('legendBar').style.background = COLORMAP_CSS;
+            document.getElementById('legendMin').textContent = idx.rescale[0];
+            document.getElementById('legendMax').textContent = idx.rescale[1];
+            legend.style.display = 'block';
+        }
+
+        function applyVegIndex(key) {
+            updateLegend(key);
+            if (!vegLayer) return;
+            if (key === 'none') {
+                if (map.hasLayer(vegLayer)) map.removeLayer(vegLayer);
+                return;
+            }
+            vegLayer.setUrl(buildVegUrl(key));
+            if (!map.hasLayer(vegLayer)) vegLayer.addTo(map);
+        }
+
+        function initVegPanel(imageBounds) {
+            const select = document.getElementById('indexSelect');
+            select.innerHTML = Object.entries(VEG_INDICES)
+                .map(([k, v]) => `<option value="${k}">${v.label}</option>`)
+                .join('');
+
+            vegLayer = L.tileLayer(buildVegUrl('vari'), {
+                minZoom: 10,
+                maxZoom: 22,
+                bounds: imageBounds,
+                opacity: 0.8,
+                attribution: 'Chỉ số thực vật'
+            });
+
+            select.addEventListener('change', () => applyVegIndex(select.value));
+
+            const range = document.getElementById('opacityRange');
+            range.addEventListener('input', () => {
+                document.getElementById('opacityVal').textContent = range.value;
+                vegLayer.setOpacity(range.value / 100);
+            });
+
+            updateLegend('none');
+            return vegLayer;
+        }
+
+        // ---- Vùng thực vật (polygon do vegetation.py tạo) ----
+        const vegZoneLayer = L.geoJSON(null, {
+            style: { color: '#15803d', weight: 1, fillColor: '#22c55e', fillOpacity: 0.35 },
+            onEachFeature: (f, l) => {
+                l.bindPopup(`<b>Vùng thực vật</b><br>Diện tích: ${f.properties.area_m2.toFixed(1)} m²`);
+            }
+        });
+
+        async function loadVegZones() {
+            if (!map.hasLayer(vegZoneLayer)) return;
+            const b = map.getBounds();
+            const url = `/api/vegetation?min_lon=${b.getWest()}&min_lat=${b.getSouth()}&max_lon=${b.getEast()}&max_lat=${b.getNorth()}`;
+            try {
+                const data = await (await fetch(url)).json();
+                vegZoneLayer.clearLayers();
+                vegZoneLayer.addData(data);
+            } catch (err) {
+                console.error('Lỗi tải vùng thực vật:', err);
+            }
+        }
+        vegZoneLayer.on('add', loadVegZones);
+
+        async function loadVegSummary() {
+            const el = document.getElementById('vegSummary');
+            try {
+                const s = await (await fetch('/api/vegetation-summary')).json();
+                if (!s.tif_name) {
+                    el.innerHTML = 'Chưa có dữ liệu thực vật. Chạy: <b>python vegetation.py</b>';
+                    return;
+                }
+                el.innerHTML =
+                    `<div class="stats-title" style="margin-top:8px">Thống kê thực vật</div>` +
+                    `<div>Độ phủ: <b>${s.coverage_pct.toFixed(1)}%</b></div>` +
+                    `<div>Diện tích: <b>${(s.vegetation_area_m2 / 10000).toFixed(3)} ha</b> / ${(s.valid_area_m2 / 10000).toFixed(3)} ha</div>` +
+                    `<div>Số vùng: <b>${s.zone_count}</b> · ${s.index_name.toUpperCase()} > ${s.threshold.toFixed(2)}</div>` +
+                    `<div style="font-size:11px;color:#9ca3af">Ước lượng từ ảnh RGB (EPSG:${s.utm_epsg})</div>`;
+            } catch (err) {
+                console.error('Lỗi tải thống kê thực vật:', err);
+            }
+        }
+
+        // Giữ panel không kích hoạt thao tác kéo/zoom bản đồ
+        const panel = document.getElementById('indexPanel');
+        L.DomEvent.disableClickPropagation(panel);
+        L.DomEvent.disableScrollPropagation(panel);
+
         fetch('/api/map-info')
             .then(res => res.json())
             .then(info => {
@@ -117,6 +267,7 @@
                 }
 
                 currentTifName = info.tif_name;
+                currentCogPath = info.cog_path;
                 const [minLon, minLat, maxLon, maxLat] = info.bounds;
                 const imageBounds = [[minLat, minLon], [maxLat, maxLon]];
                 map.fitBounds(imageBounds);
@@ -128,13 +279,24 @@
                     attribution: 'WebODM COG'
                 }).addTo(map);
 
+                const vegTileLayer = initVegPanel(imageBounds);
+
                 L.control.layers(
                     { "Bản đồ vệ tinh (Esri)": baseMap },
-                    { "Ảnh trực giao (COG)": orthoLayer, "Nhận diện YOLO": yoloLayer }
+                    {
+                        "Ảnh trực giao (COG)": orthoLayer,
+                        "Chỉ số thực vật": vegTileLayer,
+                        "Vùng thực vật (polygon)": vegZoneLayer,
+                        "Nhận diện YOLO": yoloLayer
+                    }
                 ).addTo(map);
 
                 loadVisibleDetections();
-                map.on('moveend', loadVisibleDetections);
+                loadVegSummary();
+                map.on('moveend', () => {
+                    loadVisibleDetections();
+                    loadVegZones();
+                });
             })
             .catch(err => alert("Lỗi kết nối server: " + err));
     </script>

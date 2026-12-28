@@ -7,13 +7,14 @@ from collections import Counter
 from typing import Optional
 
 from config import (
-    BASE_DIR,
+    FRONTEND_DIR,
     DB_PATH,
     DEFAULT_CRS,
     WGS84_CRS,
     configure_proj_env,
     find_latest_cog_tif,
 )
+from vegetation_tiles import router as veg_router
 
 configure_proj_env()
 
@@ -141,5 +142,5 @@ def get_detections(
 cog = TilerFactory()
 app.include_router(cog.router, prefix="/cog", tags=["Cloud Optimized GeoTIFF"])
 add_exception_handlers(app, DEFAULT_STATUS_CODES)
-
-app.mount("/", StaticFiles(directory=str(BASE_DIR), html=True), name="static")
+app.include_router(veg_router)
+app.mount("/", StaticFiles(directory=str(FRONTEND_DIR), html=True), name="static")

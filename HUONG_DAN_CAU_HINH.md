@@ -1,4 +1,4 @@
-# Hướng dẫn cấu hình & vận hành dự án — Phiên bản v2 (WebODM + TiTiler + YOLO)
+# Hướng dẫn cấu hình & vận hành dự án — Phiên bản v2 (WebODM + TiTiler + YOLO + Thực vật)
 
 Tài liệu này mô tả đầy đủ kiến trúc, cấu trúc thư mục, thư viện, cách cấu hình đường dẫn và quy trình chạy cho **phiên bản v2** khi tải mã nguồn từ GitHub về máy mới.
 
@@ -23,7 +23,21 @@ Tài liệu này mô tả đầy đủ kiến trúc, cấu trúc thư mục, th�
 4. WebGIS tại http://127.0.0.1:8000 (index.html)
    ├── /cog/tiles/...       (Render ảnh COG siêu nhanh)
    ├── /api/map-info        (Thông tin ảnh & bounds GPS)
-   └── /api/detections      (Truy vấn đối tượng theo khung nhìn bản đồ)
+   ├── /api/detections      (Truy vấn đối tượng theo khung nhìn bản đồ)
+   ├── /api/veg-tiles/...   (Tile chỉ số thực vật VARI/ExG, tính bằng numpy)
+   └── /api/vegetation      (Polygon vùng thực vật + thống kê độ phủ)
+```
+
+**Nhánh phân tích thực vật (bổ sung, chạy độc lập với YOLO):**
+
+```text
+Ảnh COG (data/processed/)
+       │
+       ▼  vegetation.py (ExG/VARI -> ngưỡng Otsu -> polygon -> diện tích theo UTM)
+data/detections.db (bảng vegetation_*) + vegetation.geojson
+       │
+       ▼  server.py -> /api/vegetation, /api/vegetation-summary
+Lớp polygon + bảng thống kê độ phủ trên WebGIS (chi tiết ở Mục 7)
 ```
 
 ---
@@ -67,7 +81,9 @@ pip install --default-timeout=1000 --retries 10 -r requirements.txt
 | `pyproj` | Chuyển đổi hệ tọa độ bản đồ (ví dụ `EPSG:3857`) sang GPS `EPSG:4326` |
 | `ultralytics` | Chạy mô hình YOLO nhận diện đối tượng (`detect.py`) |
 | `torchvision` | Cung cấp `torchvision.ops.nms` cho thuật toán **Cross-tile NMS** chống trùng khung mép cắt |
-| `numpy` | Xử lý mảng pixel từ các cửa sổ cắt ảnh (`rasterio.windows.Window`) |
+| `numpy` | Xử lý mảng pixel từ các cửa sổ cắt ảnh (`rasterio.windows.Window`) và tính chỉ số thực vật |
+| `shapely` (>= 2.0) | Tạo/làm mịn polygon, tính diện tích vùng thực vật (`vegetation.py`) |
+| `scipy` | Làm sạch nhiễu mặt nạ thực vật (`vegetation.py`) |
 
 ---
 
@@ -79,10 +95,13 @@ Bai_tap_lon/
 ├── ingest.py                  # Chuẩn hóa ảnh data/raw/*.tif -> data/processed/cog_*.tif
 ├── detect.py                  # Pipeline YOLO chính (Cross-tile NMS -> SQLite R-Tree + GeoJSON)
 ├── detect_to_geojson.py       # Wrapper tương thích ngược gọi từ detect.py
+├── vegetation.py              # Tách vùng thực vật (ExG/VARI + Otsu) -> SQLite R-Tree + GeoJSON
 ├── server.py                  # Server FastAPI + TiTiler + R-Tree API (/api/map-info, /api/detections)
-├── index.html                 # Giao diện bản đồ Leaflet chính (kèm bảng thống kê & bounds chống 404)
+├── vegetation_tiles.py        # Tile chỉ số VARI/ExG + API /api/vegetation, /api/vegetation-summary
+├── vegetation.geojson         # [Tự sinh] Polygon vùng thực vật
+├── index.html                 # Bản sao giao diện (server.py phục vụ file trong frontend/)
 ├── frontend/
-│   └── index.html             # Bản sao đồng bộ của giao diện chính
+│   └── index.html             # Giao diện Leaflet chính do server.py phục vụ (sửa file này)
 ├── start.bat                  # Script Windows: chạy ingest.py -> bật server.py -> mở trình duyệt
 ├── CHAY_WEB.bat               # Script Windows: bật nhanh server.py -> mở trình duyệt
 ├── requirements.txt           # Danh sách thư viện chuẩn để pip install
@@ -91,7 +110,7 @@ Bai_tap_lon/
 ├── data/
 │   ├── raw/                   # [Đặt ảnh vào đây] Ảnh .tif gốc từ WebODM
 │   ├── processed/             # [Tự sinh] Ảnh COG đã tối ưu: cog_<ten_anh>.tif
-│   └── detections.db          # [Tự sinh] SQLite + R-Tree lưu tọa độ đối tượng
+│   └── detections.db          # [Tự sinh] SQLite + R-Tree: đối tượng YOLO (detections) và vùng thực vật (vegetation_*)
 └── models/                    # [Đặt model vào đây] Trọng số YOLO (.pt)
     └── yolo11x-visdrone.pt    # Khuyến nghị dùng model VisDrone cho ảnh trên cao
 ```
@@ -141,6 +160,7 @@ Do GitHub giới hạn **100 MB/file**, các file ảnh `.tif` và trọng số 
    .\venv\Scripts\Activate.ps1
    python ingest.py
    python detect.py
+   python vegetation.py   # (tùy chọn) tách vùng thực vật, xem Mục 7
    ```
 4. **Khởi động WebGIS Server:**
    - **Trên Windows:** Nhấp đúp `start.bat` (chạy `ingest.py` rồi mở web) hoặc `CHAY_WEB.bat` (mở thẳng web).
@@ -161,3 +181,109 @@ Do GitHub giới hạn **100 MB/file**, các file ảnh `.tif` và trọng số 
 | `/api/current-tif` | `GET` | Endpoint tương thích ngược trả về `full_path` và `bounds` |
 | `/api/detections` | `GET` | Truy vấn R-Tree trong `data/detections.db` theo `min_lon, min_lat, max_lon, max_lat`, trả về GeoJSON + `summary` |
 | `/cog/tiles/...` | `GET` | Endpoint TiTiler cắt và trả về ảnh tile PNG cho Leaflet |
+| `/api/veg-tiles/{z}/{x}/{y}.png` | `GET` | Tile chỉ số thực vật (tham số `url`, `index` = `vari`/`exg`, `vmin`, `vmax`). Chỉ đọc COG trong `data/processed/`. |
+| `/api/vegetation` | `GET` | Truy vấn R-Tree polygon thực vật theo `min_lon, min_lat, max_lon, max_lat` (tối đa 3000 vùng lớn nhất), trả về GeoJSON |
+| `/api/vegetation-summary` | `GET` | Thống kê: diện tích, % độ phủ, ngưỡng, hệ tọa độ UTM |
+
+---
+
+## 7. Phân tích thực vật từ ảnh RGB (VARI / ExG)
+
+Phần bổ sung này cho phép **hiển thị chỉ số thực vật trên bản đồ**, **tách vùng cây xanh thành polygon** và **tính diện tích (ha) cùng % độ phủ**.
+
+### 7.1. Giới hạn cần biết trước khi dùng
+
+- Ảnh trực giao từ WebODM thường chỉ có **4 băng: R, G, B và Alpha** (Alpha chỉ là độ trong suốt). Ảnh **không có băng cận hồng ngoại (NIR)** nên **không tính được NDVI thật**. Dự án dùng **VARI** và **ExG**, là các chỉ số tính từ ba băng màu nhìn thấy.
+- Các chỉ số này chỉ cho biết "vùng nào xanh". Chúng **không phân biệt được cây, cỏ và vật thể màu xanh** (ví dụ mái nhà xanh), và dễ nhầm bóng râm hoặc mặt nước tối với thực vật.
+- Diện tích và % độ phủ là **số ước lượng**, không phải số đo chính xác.
+- Ảnh đa phổ có băng NIR hoặc file đã có sẵn băng NDVI **chưa được hỗ trợ**. Code hiện chỉ đọc băng 1-3 (R, G, B). Muốn dùng loại ảnh đó cần mở rộng thêm.
+
+### 7.2. Cài thêm thư viện
+
+```powershell
+pip install "shapely>=2.0" scipy
+```
+
+
+| Thư viện | Vai trò |
+| :--- | :--- |
+| `shapely` (>= 2.0) | Tạo, làm mịn polygon và tính diện tích (`vegetation.py`) |
+| `scipy` | Làm sạch nhiễu cho mặt nạ thực vật (`vegetation.py`). Thư viện này thường có sẵn khi đã cài `ultralytics`. |
+
+### 7.3. Các file liên quan
+
+| File | Vai trò |
+| :--- | :--- |
+| `vegetation.py` | Tách vùng thực vật, tính diện tích và độ phủ, lưu vào SQLite R-Tree và `vegetation.geojson` |
+| `vegetation_tiles.py` | Tile chỉ số VARI/ExG (`/api/veg-tiles/...`) và API vùng thực vật (`/api/vegetation`, `/api/vegetation-summary`) |
+| `frontend/index.html` | Bảng chọn chỉ số, chú giải màu, lớp polygon và bảng thống kê độ phủ |
+
+
+### 7.4. Quy trình chạy
+
+```powershell
+.\venv\Scripts\Activate.ps1
+python ingest.py                 # chuẩn hóa ảnh sang COG (nếu chưa làm)
+python vegetation.py             # tách vùng thực vật, tính diện tích và độ phủ
+python -m uvicorn server:app --host 127.0.0.1 --port 8000
+```
+
+Sau đó mở `http://127.0.0.1:8000`. Cần chạy lại `python vegetation.py` mỗi khi **đổi ảnh** hoặc muốn **đổi ngưỡng / chỉ số**. Mỗi lần chạy sẽ ghi đè kết quả thực vật cũ.
+
+### 7.5. Tham số dòng lệnh của `vegetation.py`
+
+| Tham số | Mặc định | Ý nghĩa |
+| :--- | :--- | :--- |
+| `--tif` | ảnh COG mới nhất | Chỉ định file COG cụ thể |
+| `--index` | `exg` | Chỉ số dùng để tạo mặt nạ: `exg` hoặc `vari` |
+| `--threshold` | tự tính (Otsu) | Ngưỡng cố định. Pixel có giá trị chỉ số lớn hơn ngưỡng được coi là thực vật. |
+| `--max-size` | `4096` | Cạnh dài tối đa (px) của lưới xử lý. Tăng lên nếu cần chi tiết hơn (tốn RAM hơn). |
+| `--min-area` | `1.0` | Bỏ các polygon nhỏ hơn giá trị này (m²) |
+| `--no-morphology` | tắt | Không làm sạch nhiễu mặt nạ |
+
+```powershell
+# Chạy mặc định
+python vegetation.py
+
+# Đổi ngưỡng thủ công, dùng VARI, giữ lại polygon nhỏ từ 0.5 m²
+python vegetation.py --index vari --threshold 0.08 --min-area 0.5
+```
+
+Khi chạy xong, terminal in ra ngưỡng đã dùng, hệ tọa độ tính diện tích, diện tích thực vật (ha) và độ phủ (%).
+
+### 7.6. Dữ liệu tạo ra
+
+- **`data/detections.db`** có thêm 3 bảng (cùng file với dữ liệu YOLO, `detect.py` không xóa các bảng này):
+  - `vegetation_zones`: từng polygon (loại `vegetation`, diện tích m², khung bao, hình học GeoJSON)
+  - `vegetation_idx`: chỉ mục không gian R-Tree cho truy vấn theo khung nhìn
+  - `vegetation_summary`: tóm tắt (chỉ số, ngưỡng, hệ tọa độ UTM, diện tích, % độ phủ)
+- **`vegetation.geojson`** ở thư mục gốc: toàn bộ polygon để mở bằng phần mềm GIS khác.
+
+Bảng `vegetation_zones` có sẵn cột `class_name` để sau này thêm các loại vùng khác (nước, đất...).
+
+### 7.7. Cách dùng trên giao diện web
+
+- **Bảng "Chỉ số thực vật (RGB)"** (góc trái): chọn VARI hoặc ExG, chỉnh độ mờ. Có chú giải màu (đỏ là ít xanh, xanh đậm là nhiều xanh). Chỉ số mặc định tắt.
+- **Thống kê thực vật** (cùng bảng): độ phủ, diện tích (ha), số vùng, chỉ số và ngưỡng đã dùng.
+- **Menu layer** (góc phải): bật **"Vùng thực vật (polygon)"** để xem polygon, bấm vào một vùng để xem diện tích. Layer **"Chỉ số thực vật"** là lớp tô màu theo chỉ số.
+- Lớp tô màu chỉ hiển thị từ mức zoom 10 trở lên.
+- Nếu màu bị đỏ hoặc xanh toàn bộ, chỉnh khoảng giá trị `rescale` của từng chỉ số trong `VEG_INDICES` ở `frontend/index.html` (mặc định VARI: -0.2 đến 0.6, ExG: -0.1 đến 0.5).
+
+### 7.8. Cách tính
+
+1. Đọc ảnh ở độ phân giải đã giảm (tối đa `--max-size` px), dùng băng Alpha để bỏ vùng trong suốt.
+2. Tính chỉ số, chọn ngưỡng (Otsu hoặc `--threshold`), làm sạch nhiễu, rồi chuyển mặt nạ thành polygon.
+3. Hệ tọa độ tính diện tích là **UTM, tự chọn theo tọa độ tâm ảnh** (ví dụ Hà Nội dùng EPSG:32648). Không tính trực tiếp trên EPSG:3857 vì diện tích ở vĩ độ cao bị phóng đại đáng kể.
+4. **Độ phủ (%)** = tổng diện tích polygon thực vật / diện tích vùng ảnh hợp lệ (không tính vùng trong suốt).
+
+### 7.9. Xử lý sự cố
+
+| Triệu chứng | Nguyên nhân thường gặp | Cách xử lý |
+| :--- | :--- | :--- |
+| Mở web báo `404 Not Found` ở `/` | `server.py` phục vụ giao diện từ thư mục `frontend/`, nhưng `index.html` không có trong đó | Đặt (hoặc sao chép) `index.html` vào `frontend/`, rồi khởi động lại server |
+| Bảng báo "Chưa có dữ liệu thực vật" | Chưa chạy `vegetation.py`, hoặc `detections.db` bị xóa | Chạy `python vegetation.py` rồi tải lại trang |
+| Lớp "Chỉ số thực vật" không hiện, log báo `404` ở `/api/veg-tiles/...` | Chưa gắn router, hoặc `include_router(veg_router)` nằm sau `app.mount("/", ...)` | Xem Mục 7.3 |
+| Lỗi `403 Đường dẫn không hợp lệ` | Endpoint chỉ đọc file COG nằm trong `data/processed/` | Dùng đúng ảnh COG do `ingest.py` tạo |
+| `ModuleNotFoundError: shapely` hoặc `scipy` | Chưa cài thư viện | `pip install "shapely>=2.0" scipy` |
+| Polygon phủ cả bóng râm, mặt nước hoặc bỏ sót cây | Ngưỡng Otsu tự động chưa phù hợp ảnh | Chạy lại với `--threshold` khác hoặc `--index vari` rồi so với ảnh thực tế |
+| Tile chỉ số trắng khi tự gọi `/cog/tiles/...&expression=...` | Với titiler-core 2.4.1 và rio-tiler 9.4.14, tham số `expression` trả ảnh trắng trên ảnh này | Không dùng `expression` của TiTiler. Dự án dùng endpoint riêng `/api/veg-tiles/...` tính bằng numpy. |
